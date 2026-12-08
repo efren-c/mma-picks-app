@@ -95,40 +95,61 @@ export async function broadcastNotification({ type, data, link }: NotificationPa
     }
 }
 
-/**
- * Retrieves the latest notifications for the specified user,
- * annotated with an `isRead` boolean flag.
- */
-export async function getUserNotifications(userId: string, limit = 20): Promise<UserNotificationItem[]> {
+function parseNotificationData(raw: string): Record<string, any> {
     try {
-        const notifications = await prisma.notification.findMany({
-            take: limit,
-            orderBy: { createdAt: 'desc' },
-            include: {
-                reads: {
-                    where: { userId },
-                    select: { id: true },
+        return JSON.parse(raw)
+    } catch {
+        return {}
+    }
+}
+
+/**
+ * Retrieves all unread notifications plus the latest `readLimit` read notifications
+ * for the specified user, ordered newest first.
+ */
+export async function getUserNotifications(userId: string, readLimit = 2): Promise<UserNotificationItem[]> {
+    try {
+        const [unread, recentRead] = await Promise.all([
+            prisma.notification.findMany({
+                where: {
+                    reads: {
+                        none: { userId },
+                    },
                 },
-            },
-        })
+                orderBy: { createdAt: 'desc' },
+            }),
+            prisma.notification.findMany({
+                where: {
+                    reads: {
+                        some: { userId },
+                    },
+                },
+                take: readLimit,
+                orderBy: { createdAt: 'desc' },
+            }),
+        ])
 
-        return notifications.map(n => {
-            let parsedData: Record<string, any> = {}
-            try {
-                parsedData = JSON.parse(n.data)
-            } catch {
-                parsedData = {}
-            }
-
-            return {
+        const combined = [
+            ...unread.map(n => ({
                 id: n.id,
                 type: n.type as NotificationType,
-                data: parsedData,
+                data: parseNotificationData(n.data),
                 link: n.link,
                 createdAt: n.createdAt.toISOString(),
-                isRead: n.reads.length > 0,
-            }
-        })
+                isRead: false,
+            })),
+            ...recentRead.map(n => ({
+                id: n.id,
+                type: n.type as NotificationType,
+                data: parseNotificationData(n.data),
+                link: n.link,
+                createdAt: n.createdAt.toISOString(),
+                isRead: true,
+            })),
+        ]
+
+        combined.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+        return combined
     } catch (error) {
         console.error('Failed to get notifications:', error)
         return []
@@ -167,7 +188,6 @@ export async function markNotificationAsRead(userId: string, notificationId: str
             },
             update: {},
         })
-        revalidatePath('/', 'layout')
         return { success: true }
     } catch (error) {
         console.error('Failed to mark notification as read:', error)

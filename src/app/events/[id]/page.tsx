@@ -2,6 +2,8 @@ import { prisma } from "@/lib/prisma"
 import { notFound } from "next/navigation"
 import { Clock, Calendar, Trophy, Lock } from "lucide-react"
 import { FightRow } from "@/components/FightRow"
+import { CardPulse } from "@/components/events/CardPulse"
+import { computeEventCommunityTrends } from "@/lib/community-trends"
 import { auth } from "@/auth"
 import { Card } from "@/components/ui/card"
 import { ClientDate } from "@/components/ClientDate"
@@ -37,6 +39,7 @@ export default async function EventPage({ params }: EventPageProps) {
     }
 
     // Fetch user picks for this event if logged in
+    let currentUserId: string | undefined
     let userPicks: Map<string, any> = new Map()
     let totalEventScore = 0
 
@@ -58,6 +61,7 @@ export default async function EventPage({ params }: EventPageProps) {
         })
 
         if (user) {
+            currentUserId = user.id
             user.picks.forEach(pick => {
                 userPicks.set(pick.fightId, pick)
                 totalEventScore += pick.points || 0
@@ -72,6 +76,35 @@ export default async function EventPage({ params }: EventPageProps) {
     const adjustedNow = new Date(now.getTime() - 2 * 60 * 60 * 1000)
     const todayStart = new Date(adjustedNow.getFullYear(), adjustedNow.getMonth(), adjustedNow.getDate())
     const isEventCompleted = eventDate < todayStart
+    const arePicksLocked = eventDate <= now
+
+    // Strictly query and compute community trends ONLY after picks lock
+    const trendsResult = arePicksLocked
+        ? computeEventCommunityTrends(
+            event.fights,
+            await prisma.pick.findMany({
+                where: {
+                    fight: {
+                        eventId: event.id
+                    }
+                },
+                select: {
+                    fightId: true,
+                    winner: true,
+                    method: true,
+                    round: true,
+                    points: true,
+                    user: {
+                        select: {
+                            id: true,
+                            username: true
+                        }
+                    }
+                }
+            }),
+            currentUserId
+        )
+        : null
 
     return (
         <main className="min-h-screen bg-slate-950 p-4 sm:p-8">
@@ -159,6 +192,11 @@ export default async function EventPage({ params }: EventPageProps) {
                     </Card>
                 )}
 
+                {/* Card Pulse (only shown after picks lock) */}
+                {arePicksLocked && trendsResult && trendsResult.pulse.activePlayers > 0 && (
+                    <CardPulse pulse={trendsResult.pulse} dict={dict.communityTrends} />
+                )}
+
                 {/* Fight Card */}
                 <div className="space-y-4">
                     <h2 className="text-2xl font-semibold text-white flex items-center">
@@ -188,6 +226,7 @@ export default async function EventPage({ params }: EventPageProps) {
                                         round: pick.round,
                                         points: pick.points
                                     } : null}
+                                    communityTrends={trendsResult?.byFight[fight.id] ?? null}
                                     eventDate={event.date}
                                     isEventCompleted={isEventCompleted}
                                     dict={dict}
