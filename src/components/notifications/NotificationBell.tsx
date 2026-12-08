@@ -91,19 +91,40 @@ export function NotificationBell({
     const [isTogglingEmail, setIsTogglingEmail] = useState(false)
     const [isMarkingAll, setIsMarkingAll] = useState(false)
     const dropdownRef = useRef<HTMLDivElement>(null)
+    const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const markedIdsRef = useRef<Set<string>>(new Set())
 
-    // Sync state with props when revalidated
+    // Sync state with props when revalidated (avoid shifting list while dropdown is open)
     useEffect(() => {
-        setNotifications(initialNotifications)
-    }, [initialNotifications])
+        if (!isOpen) {
+            setNotifications(initialNotifications)
+            markedIdsRef.current.clear()
+        }
+    }, [initialNotifications, isOpen])
 
     useEffect(() => {
-        setUnreadCount(initialUnreadCount)
-    }, [initialUnreadCount])
+        if (!isOpen) {
+            setUnreadCount(initialUnreadCount)
+        }
+    }, [initialUnreadCount, isOpen])
 
     useEffect(() => {
         setNotifyEmail(initialNotifyEmail)
     }, [initialNotifyEmail])
+
+    // Clean up any pending hover timer when dropdown closes or component unmounts
+    useEffect(() => {
+        if (!isOpen && hoverTimerRef.current) {
+            clearTimeout(hoverTimerRef.current)
+            hoverTimerRef.current = null
+        }
+        return () => {
+            if (hoverTimerRef.current) {
+                clearTimeout(hoverTimerRef.current)
+                hoverTimerRef.current = null
+            }
+        }
+    }, [isOpen])
 
     // Close on click outside
     useEffect(() => {
@@ -134,11 +155,38 @@ export function NotificationBell({
         }
     }
 
+    const markSingleReadOptimistic = (itemId: string) => {
+        if (markedIdsRef.current.has(itemId)) return
+        markedIdsRef.current.add(itemId)
+        setNotifications(prev => prev.map(n => n.id === itemId ? { ...n, isRead: true } : n))
+        setUnreadCount(prev => Math.max(0, prev - 1))
+        markNotificationAsRead(userId, itemId).catch(console.error)
+    }
+
+    const handleItemMouseEnter = (item: UserNotificationItem) => {
+        if (hoverTimerRef.current) {
+            clearTimeout(hoverTimerRef.current)
+            hoverTimerRef.current = null
+        }
+        if (item.isRead || markedIdsRef.current.has(item.id)) return
+
+        hoverTimerRef.current = setTimeout(() => {
+            markSingleReadOptimistic(item.id)
+            hoverTimerRef.current = null
+        }, 150)
+    }
+
+    const handleItemMouseLeave = () => {
+        if (hoverTimerRef.current) {
+            clearTimeout(hoverTimerRef.current)
+            hoverTimerRef.current = null
+        }
+    }
+
     const handleItemClick = async (item: UserNotificationItem) => {
+        handleItemMouseLeave()
         if (!item.isRead) {
-            setNotifications(prev => prev.map(n => n.id === item.id ? { ...n, isRead: true } : n))
-            setUnreadCount(prev => Math.max(0, prev - 1))
-            markNotificationAsRead(userId, item.id).catch(console.error)
+            markSingleReadOptimistic(item.id)
         }
         setIsOpen(false)
         if (item.link) {
@@ -267,6 +315,8 @@ export function NotificationBell({
                                     <div
                                         key={item.id}
                                         onClick={() => handleItemClick(item)}
+                                        onMouseEnter={() => handleItemMouseEnter(item)}
+                                        onMouseLeave={handleItemMouseLeave}
                                         className={`p-3.5 flex gap-3 cursor-pointer transition-colors hover:bg-slate-800/50 ${
                                             !item.isRead ? 'bg-slate-800/25' : 'bg-transparent'
                                         }`}
